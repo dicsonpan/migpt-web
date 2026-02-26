@@ -77,52 +77,64 @@ export async function startService(config: MiGPTConfig): Promise<ServiceStatus> 
 
     const { MiGPT } = await import("@mi-gpt/next");
 
-    // Create an AbortController-like mechanism
-    let stopped = false;
     stopFn = () => {
-      stopped = true;
+      retryEnabled = false;
     };
 
     serviceStatus.running = true;
     serviceStatus.startedAt = new Date().toISOString();
     serviceStatus.error = undefined;
 
-    // Start MiGPT in background (non-blocking)
-    MiGPT.start({
-      speaker: {
-        userId: config.speaker.userId,
-        password: config.speaker.password,
-        ...(config.speaker.passToken ? { passToken: config.speaker.passToken } : {}),
-        did: config.speaker.did,
-      },
-      openai: {
-        model: config.openai.model,
-        baseURL: config.openai.baseURL,
-        apiKey: config.openai.apiKey,
-      },
-      prompt: {
-        system: config.prompt.system,
-      },
-      context: {
-        historyMaxLength: config.context.historyMaxLength,
-      },
-      callAIKeywords: config.callAIKeywords,
-      async onMessage(_engine, { text }) {
-        addLog(`收到消息: ${text}`);
-        // Let the default AI handle it
-        return undefined as never;
-      },
-    })
-      .then(() => {
-        addLog("MiGPT 服务已停止");
-        serviceStatus.running = false;
-      })
-      .catch((err: Error) => {
-        addLog(`服务异常: ${err.message}`);
-        serviceStatus.running = false;
-        serviceStatus.error = err.message;
-      });
+    let retryEnabled = true;
+    let retryCount = 0;
+    const MAX_RETRIES = 5;
+    const RETRY_DELAY = 30_000; // 30 seconds
 
+    const launchMiGPT = () => {
+      MiGPT.start({
+        speaker: {
+          userId: config.speaker.userId,
+          password: config.speaker.password,
+          ...(config.speaker.passToken ? { passToken: config.speaker.passToken } : {}),
+          did: config.speaker.did,
+        },
+        openai: {
+          model: config.openai.model,
+          baseURL: config.openai.baseURL,
+          apiKey: config.openai.apiKey,
+        },
+        prompt: {
+          system: config.prompt.system,
+        },
+        context: {
+          historyMaxLength: config.context.historyMaxLength,
+        },
+        callAIKeywords: config.callAIKeywords,
+        async onMessage(_engine, { text }) {
+          addLog(`收到消息: ${text}`);
+          return undefined as never;
+        },
+      })
+        .then(() => {
+          addLog("MiGPT 服务已停止");
+          serviceStatus.running = false;
+        })
+        .catch((err: Error) => {
+          retryCount++;
+          addLog(`服务异常 (${retryCount}/${MAX_RETRIES}): ${err.message}`);
+          serviceStatus.error = err.message;
+
+          if (retryEnabled && retryCount < MAX_RETRIES) {
+            addLog(`将在 ${RETRY_DELAY / 1000} 秒后重试...`);
+            setTimeout(launchMiGPT, RETRY_DELAY);
+          } else {
+            addLog("已达最大重试次数，服务停止。请检查配置后重新启动。");
+            serviceStatus.running = false;
+          }
+        });
+    };
+
+    launchMiGPT();
     addLog("MiGPT 服务启动成功");
     return serviceStatus;
   } catch (err) {
